@@ -5,9 +5,6 @@
 # ros2 bag play rosbag2_2026_09_09-22_26_15/ --loop
 # ros2 run rslidar_sdk rslidar_sdk_node
 #!/usr/bin/env python3
-#!/usr/bin/env python3
-#!/usr/bin/env python3
-#!/usr/bin/env python3
 """OpenCV ビューア兼サービスクライアント (単一ファイル)。
 
   python3 door_viewer_node.py [--ros-args -p range:=6.0 -p auto_interval_sec:=1.0]
@@ -37,6 +34,8 @@ from rclpy.node import Node
 from geometry_msgs.msg import Pose
 from nav_msgs.srv import GetPlan
 from std_srvs.srv import Trigger
+from std_msgs.msg import String
+from rclpy.qos import QoSProfile, DurabilityPolicy
 
 RANK_COLORS = [(0, 0, 255), (0, 170, 255), (255, 200, 0)]  # BGR: 1位=赤, 2位=橙, 3位=水色
 OTHER_COLOR = (180, 180, 180)
@@ -256,6 +255,16 @@ def format_path_text(res, dt, tolerances, stamp):
          f"ステップ数 : {steps}  (dt = {dt:g} s, 所要時間 {steps * dt:.1f} s)",
          "",
          "## 手順まとめ"]
+
+    if not res["reached"]:
+        u = res.get("unlimited")
+        if u is None:
+            extra = ["制限なし探索: 未取得 (計測中、または計測無効)"]
+        else:
+            extra = [f"制限なし探索: {'到達' if u['reached'] else '未到達'} ({u['reason']})",
+                    f"制限なし所要時間: {u['sec']:.1f} s  (展開ノード {u['expanded']}, {u['steps']} ステップ)"]
+        pos = L.index("")          # 手順まとめの前の空行
+        L[pos:pos] = extra
     if not groups:
         L.append("(動作なし)")
     for k, g in enumerate(groups, start=1):
@@ -333,6 +342,8 @@ class DoorViewer(Node):
         self._plan_info = []
         self._dirty = True
         self._last_img = None
+        self.create_subscription(String, "plan_stats", self._on_stats,
+                                QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL))
 
     # ---- 検出 ----
     def request(self):
@@ -431,6 +442,20 @@ class DoorViewer(Node):
             self._set_plan_info([f"plan call failed: {e!r}"])
         finally:
             self._plan_pending = False
+
+    def _on_stats(self, msg):
+        try:
+            d = json.loads(msg.data)
+        except json.JSONDecodeError:
+            return
+        with self._lock:
+            res = self._plan_result
+            if res is None or any(abs(a - b) > 1e-4 for a, b in zip(res["goal"], d["goal"])):
+                return
+            res["unlimited"] = d
+            self._plan_info = list(self._plan_info) + [
+                f"制限なし: {d['sec']:.1f} s ({'到達' if d['reached'] else d['reason']})"]
+            self._dirty = True
 
     def _set_plan_info(self, lines):
         with self._lock:

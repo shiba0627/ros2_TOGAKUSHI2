@@ -23,6 +23,10 @@ sudo apt install nlohmann-json3-dev
 
 # ビルド
 colcon build
+
+# ソース
+source /opt/ros/humble/setup.bash
+source ~/humble_ws/install/setup.bash
 source install/setup.bash
 
 # launchファイルで起動
@@ -85,3 +89,9 @@ setup(
     },
 )
 ```
+
+### 実験メモ
+source /opt/ros/humble/setup.bash
+source ~/humble_ws/install/setup.bash
+ros2 launch ./src/mpc_navigation_pypkg/mpc_navigation_pypkg/door_auto_launch.py 
+ros2 launch togakushi2_pkg bringup_min.launch.py

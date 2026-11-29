@@ -11,7 +11,9 @@
 /rslidar_points の最新1フレームを障害物として使い、元プランナーと同じ運動モデル
 (前進 / その場左旋回 / その場右旋回, 速度一定) で A* 探索する。
 経路が見つからない場合は、ゴールに最も近づいた経路を返す (return_partial:=false なら空のPath)。
-開始姿勢で車体領域の内側にある点は、障害物として扱わず無視する。
+開始姿勢で「自分自身の領域」(self_filter_*: 車いす・乗っている人・PCなど) の内側にある点は、
+障害物として扱わず無視する。衝突判定の車体矩形 (robot_*) より広くとれるので、
+車体からはみ出す人の肘・膝や、LiDARの後ろのPCなどの点で、旋回できなくなるのを防げる。
 """
 
 import heapq
@@ -32,6 +34,10 @@ from sensor_msgs.msg import PointCloud2
 
 from door_service_node import cloud_to_xyz, filter_points
 
+import json
+from std_msgs.msg import String
+from rclpy.qos import QoSProfile, DurabilityPolicy 
+
 
 def normalize_angle(a):
     return math.atan2(math.sin(a), math.cos(a))
@@ -50,10 +56,10 @@ def yaw_from_quat(q):
 # ----------------------------------------------------------------------
 class TrajectoryPlanner:
     def __init__(self, xy, *, v=0.219, omega=0.267, dt=0.5, xy_res=0.05,
-                 theta_res=math.radians(3.0), pos_tol=0.15, ang_tol=math.radians(10.0),
-                 max_nodes=100000, substeps=12, margin=0.0, search_margin=2.0,
-                 robot_x_min=0.0, robot_x_max=0.9, robot_half_width=0.275,
-                 timeout=10.0, disable_collision=False):
+                theta_res=math.radians(3.0), pos_tol=0.15, ang_tol=math.radians(10.0),
+                max_nodes=100000, substeps=12, margin=0.0, search_margin=2.0,
+                robot_x_min=0.0, robot_x_max=1.4, robot_half_width=0.3,
+                timeout=10.0, disable_collision=False, self_box=None):
         self.xy = np.asarray(xy, dtype=np.float64).reshape(-1, 2)
         self.tree = cKDTree(self.xy) if len(self.xy) else None
         self.v, self.omega, self.dt = v, omega, dt
@@ -65,6 +71,13 @@ class TrajectoryPlanner:
         # 衝突判定用のロボット矩形 (マージン込み)
         self.bx0, self.bx1 = robot_x_min - margin, robot_x_max + margin
         self.by0, self.by1 = -robot_half_width - margin, robot_half_width + margin
+        # 開始時に自分自身として除外する矩形 (x_min, x_max, half_width)。None なら衝突判定の車体矩形と同じ
+        if self_box is None:
+            self.sx0, self.sx1, self.sy0, self.sy1 = self.bx0, self.bx1, self.by0, self.by1
+        else:
+            sx0, sx1, shw = self_box
+            self.sx0, self.sx1 = min(sx0, self.bx0), max(sx1, self.bx1)          # 車体矩形より狭くはしない
+            self.sy0, self.sy1 = min(-shw, self.by0), max(shw, self.by1)
         # 回転中心(LiDAR原点)から矩形の最遠点までの半径 + 1ステップの並進量
         far_x = max(abs(self.bx0), abs(self.bx1))
         self.r_query = math.hypot(far_x, max(abs(self.by0), abs(self.by1))) + v * dt
@@ -74,15 +87,15 @@ class TrajectoryPlanner:
 
     # ---- 開始時に車体内にある点を除外 ----
     def drop_points_inside_body(self, x, y, th):
-        """開始姿勢で車体領域(マージン込み)の内側にある点を障害物から外す。除外した点数を返す。
-        車いす自身や取り付け物がLiDARに映り込んでいる場合に、始めから衝突扱いになるのを防ぐ。"""
+        """開始姿勢で自分自身の領域 (self_box) の内側にある点を障害物から外す。除外した点数を返す。
+        車いす自身・乗っている人・取り付け物がLiDARに映り込んでいる場合に、衝突扱いになるのを防ぐ。"""
         if self.tree is None:
             return 0
         d = self.xy - np.array([x, y])
         c, s = math.cos(th), math.sin(th)
         lx = c * d[:, 0] + s * d[:, 1]
         ly = -s * d[:, 0] + c * d[:, 1]
-        inside = (lx >= self.bx0) & (lx <= self.bx1) & (ly >= self.by0) & (ly <= self.by1)
+        inside = (lx >= self.sx0) & (lx <= self.sx1) & (ly >= self.sy0) & (ly <= self.sy1)
         n = int(inside.sum())
         if n:
             self.xy = self.xy[~inside]
@@ -238,12 +251,19 @@ class DoorPlannerNode(Node):
             ("position_tolerance", 0.15), ("angle_tolerance_deg", 10.0),
             ("max_search_nodes", 100000), ("timeout_sec", 10.0),
             ("collision_substeps", 12), ("collision_margin", 0.0), ("search_margin", 2.0),
-            ("robot_x_min", 0.0), ("robot_x_max", 0.9), ("robot_half_width", 0.275),
+            ("robot_x_min", 0.0), ("robot_x_max", 1.0), ("robot_half_width", 0.28),
             ("disable_collision", False),
+            # 開始時に自分自身 (車いす・人・PC) として除外する矩形。衝突判定の車体矩形より狭くはならない
+            ("self_filter_x_min", 0.0), ("self_filter_x_max", 1.2), ("self_filter_half_width", 0.3),
             ("return_partial", True),     # 未到達時にゴールへ最も近づいた経路を返す
+            ("measure_unlimited", True),        # 打ち切り時に制限なしの所要時間を計測
+            ("measure_timeout_sec", 600.0),     # 計測側の安全上限 [s]
         ]:
             self.declare_parameter(name, default)
 
+        self.stats_pub = self.create_publisher(String, "plan_stats",
+                                            QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        
         self._lock = threading.Lock()
         self._latest = None
         topic = self.get_parameter("topic").value
@@ -293,8 +313,7 @@ class DoorPlannerNode(Node):
         if tol <= 0.0:
             tol = float(self._p("position_tolerance"))
 
-        planner = TrajectoryPlanner(
-            xy,
+        kw = dict(
             v=float(self._p("forward_speed")), omega=float(self._p("angular_speed")),
             dt=float(self._p("dt")), xy_res=float(self._p("xy_resolution")),
             theta_res=math.radians(float(self._p("theta_resolution_deg"))),
@@ -304,16 +323,21 @@ class DoorPlannerNode(Node):
             robot_x_min=float(self._p("robot_x_min")), robot_x_max=float(self._p("robot_x_max")),
             robot_half_width=float(self._p("robot_half_width")),
             timeout=float(self._p("timeout_sec")),
-            disable_collision=bool(self._p("disable_collision")))
-
+            disable_collision=bool(self._p("disable_collision")),
+            self_box=(float(self._p("self_filter_x_min")), float(self._p("self_filter_x_max")),
+                      float(self._p("self_filter_half_width"))))
+        planner = TrajectoryPlanner(xy, **kw)
         t0 = time.monotonic()
         res = planner.search(start, goal)
         ms = (time.monotonic() - t0) * 1000.0
         path = res["path"]
         self.get_logger().info(
             f"{'到達' if res['reached'] else '未到達'}: {res['reason']} "
-            f"(steps={len(path) - 1}, expanded={res['expanded']}, 車体内の点を{res['ignored']}点無視, {ms:.0f} ms, "
+            f"(steps={len(path) - 1}, expanded={res['expanded']}, 自分自身の点を{res['ignored']}点無視, {ms:.0f} ms, "
             f"goal=({goal[0]:.2f}, {goal[1]:.2f}, {math.degrees(goal[2]):.0f} deg))")
+        if (not res["reached"] and bool(self._p("measure_unlimited"))
+                and res["reason"] in ("タイムアウトしました", "最大探索ノード数に達しました")):
+            threading.Thread(target=self._measure_unlimited,args=(planner.xy.copy(), kw, start, goal), daemon=True).start()
         if not res["reached"] and not bool(self._p("return_partial")):
             return empty
 
@@ -327,7 +351,17 @@ class DoorPlannerNode(Node):
             ps.pose.orientation.z, ps.pose.orientation.w = math.sin(th / 2), math.cos(th / 2)
             out.poses.append(ps)
         return out
-
+    def _measure_unlimited(self, xy, kw, start, goal):
+        kw = {**kw, "timeout": float(self._p("measure_timeout_sec")), "max_nodes": 10**9}
+        t0 = time.monotonic()
+        r = TrajectoryPlanner(xy, **kw).search(start, goal)
+        sec = time.monotonic() - t0
+        d = dict(goal=list(goal), reached=bool(r["reached"]), reason=r["reason"],
+                expanded=int(r["expanded"]), sec=sec, steps=len(r["path"]) - 1)
+        self.get_logger().info(f"制限なし計測: {r['reason']} {sec:.1f} s (expanded={r['expanded']})")
+        msg = String()
+        msg.data = json.dumps(d, ensure_ascii=False)
+        self.stats_pub.publish(msg)
 
 def main(args=None):
     rclpy.init(args=args)
