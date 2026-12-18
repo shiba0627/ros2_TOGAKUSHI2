@@ -17,7 +17,8 @@ class ImageSaver(Node):
 
         # 保存先ディレクトリ（存在しなければ作成）
         # self.save_directory = f'/home/ubuntu/Desktop/togakushi2_log/image_logs'
-        self.save_directory = f'/home/ubuntu/humble_ws/src/logger_pkg/logger_pkg/log_data/image_logs'
+        #self.save_directory = f'/home/ubuntu/humble_ws/src/logger_pkg/logger_pkg/log_data/image_logs'
+        self.save_directory = f'/home/ubuntu/humble_ws/src/logger_pkg/logger_pkg/logs/image_logs'
         os.makedirs(self.save_directory, exist_ok=True)
 
         # 圧縮済み画像トピックを購読

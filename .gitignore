@@ -7,5 +7,6 @@ __pycache__/
 .vscode/
 .idea/
 venv/
-src/logger_pkg/logger_pkg/log_data/
+src/logger_pkg/logger_pkg/logs/
 src/mpc_navigation_pypkg/mpc_navigation_pypkg/output/
+src/logger_pkg/logger_pkg/log_data/

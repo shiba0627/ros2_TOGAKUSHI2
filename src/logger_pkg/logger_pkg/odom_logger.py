@@ -16,9 +16,9 @@ class OdomSaver(Node):
 
         # 保存先ディレクトリ
         # save_dir = f'/home/ubuntu/Desktop/togakushi2_log/Odom_logs'
-        save_dir = f'/home/ubuntu/humble_ws/src/logger_pkg/logger_pkg/log_data/Odom_logs'
+        #save_dir = f'/home/ubuntu/humble_ws/src/logger_pkg/logger_pkg/log_data/Odom_logs'
+        save_dir = f'/home/ubuntu/humble_ws/src/logger_pkg/logger_pkg/logs/odom_logs'
         os.makedirs(save_dir, exist_ok=True)
-
         now_str = datetime.now().strftime('%Y%m%d_%H%M%S')
         self.file_path = os.path.join(save_dir, f'odom_log_{now_str}.txt')
         self.file = open(self.file_path, 'w')

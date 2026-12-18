@@ -19,7 +19,8 @@ from PIL import Image as PILImage
 
 calib_dir = '/home/ubuntu/humble_ws/src/game_pkg/game_pkg/calib_files'
 #save_dir = f'/home/ubuntu/Desktop/togakushi2_log/tag_logs'
-save_dir = '/home/ubuntu/humble_ws/src/logger_pkg/logger_pkg/log_data/tag_logs'
+#save_dir = '/home/ubuntu/humble_ws/src/logger_pkg/logger_pkg/log_data/tag_logs'
+save_dir = '/home/ubuntu/humble_ws/src/logger_pkg/logger_pkg/logs/tag_logs'
 
 class Mode(str, Enum):
     STOP = 'STOP'
